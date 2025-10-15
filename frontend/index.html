@@ -9,7 +9,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/lucide@latest"></script>
 </head>
-<body class="bg-neutral-50 text-neutral-900 antialiased font-[Inter]">
+<body class="bg-blue-500 text-neutral-800 antialiased font-[Inter]">
   <!-- Nav -->
   <header class="border-b border-neutral-200 bg-white/80 backdrop-blur">
     <div class="mx-auto max-w-7xl px-6 py-4 flex items-center justify-between">
@@ -192,6 +192,40 @@
             </div>
           </div>
 
+          <!-- Travel Pace -->
+          <div class="relative">
+            <label class="block text-sm font-medium text-neutral-800">Travel Pace</label>
+            <input id="travelPaceValue" type="hidden" value="moderate" />
+            <button id="travelPaceBtn" type="button"
+                    class="mt-2 w-full inline-flex items-center justify-between rounded-lg border border-neutral-300 bg-white px-3.5 py-2.5 text-left text-neutral-900 shadow-sm hover:bg-neutral-50 focus:outline-none focus:ring-2 focus:ring-neutral-200">
+              <span id="travelPaceLabel">Moderate</span>
+              <i data-lucide="chevron-down" class="h-4.5 w-4.5 text-neutral-500"></i>
+            </button>
+            <div id="travelPaceMenu" class="absolute z-20 mt-2 hidden w-full overflow-hidden rounded-lg border border-neutral-200 bg-white shadow-lg">
+              <button data-value="compact" class="flex w-full items-center justify-between px-3.5 py-2.5 text-sm hover:bg-neutral-50">
+                <span class="flex items-center gap-2">
+                  <i data-lucide="footprints" class="h-4 w-4 text-neutral-500"></i>
+                  Compact
+                </span>
+                <span class="text-neutral-500 text-xs">≤5km, walking</span>
+              </button>
+              <button data-value="moderate" class="flex w-full items-center justify-between px-3.5 py-2.5 text-sm hover:bg-neutral-50">
+                <span class="flex items-center gap-2">
+                  <i data-lucide="navigation" class="h-4 w-4 text-neutral-500"></i>
+                  Moderate
+                </span>
+                <span class="text-neutral-500 text-xs">5-15km, mixed</span>
+              </button>
+              <button data-value="explorer" class="flex w-full items-center justify-between px-3.5 py-2.5 text-sm hover:bg-neutral-50">
+                <span class="flex items-center gap-2">
+                  <i data-lucide="car" class="h-4 w-4 text-neutral-500"></i>
+                  Explorer
+                </span>
+                <span class="text-neutral-500 text-xs">15-30km, city-wide</span>
+              </button>
+            </div>
+          </div>
+
           <!-- Submit -->
           <div class="pt-2">
             <button type="submit"
@@ -288,6 +322,31 @@
       }
     });
 
+    // Custom travel pace select
+    const travelPaceBtn = document.getElementById('travelPaceBtn');
+    const travelPaceMenu = document.getElementById('travelPaceMenu');
+    const travelPaceLabel = document.getElementById('travelPaceLabel');
+    const travelPaceValue = document.getElementById('travelPaceValue');
+
+    travelPaceBtn.addEventListener('click', () => {
+      travelPaceMenu.classList.toggle('hidden');
+    });
+
+    travelPaceMenu.querySelectorAll('button[data-value]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const val = btn.getAttribute('data-value');
+        travelPaceValue.value = val;
+        travelPaceLabel.textContent = btn.innerText.trim().split('\n')[0];
+        travelPaceMenu.classList.add('hidden');
+      });
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!travelPaceBtn.contains(e.target) && !travelPaceMenu.contains(e.target)) {
+        travelPaceMenu.classList.add('hidden');
+      }
+    });
+
     // Planner logic (calls backend)
     const form = document.getElementById('plannerForm');
     const results = document.getElementById('results');
@@ -301,6 +360,7 @@
       const duration = isFinite(durationNum) ? `${durationNum} days` : '3 days';
       const budget = document.getElementById('budgetValue').value || 'moderate';
       const interests = (document.getElementById('interests').value || '').trim();
+      const travel_pace = document.getElementById('travelPaceValue').value || 'moderate';
 
       if (!destination || !durationNum) {
         alert('Please enter a destination and duration.');
@@ -323,7 +383,7 @@
         const resp = await fetch('/plan-trip', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ destination, duration, budget, interests })
+          body: JSON.stringify({ destination, duration, budget, interests, travel_pace })
         });
 
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);

@@ -59,6 +59,7 @@ class TripRequest(BaseModel):
     budget: Optional[str] = None
     interests: Optional[str] = None
     travel_style: Optional[str] = None
+    travel_pace: Optional[str] = "moderate"  # compact, moderate, explorer
     # Optional fields for enhanced session tracking and observability
     user_input: Optional[str] = None
     session_id: Optional[str] = None
@@ -508,12 +509,79 @@ def packing_list(destination: str, duration: str, activities: Optional[List[str]
     return _llm_fallback(instruction)
 
 
+@tool
+def calculate_distance(from_location: str, to_location: str) -> str:
+    """Calculate distance and travel time between two locations."""
+    # Try Google Maps Distance Matrix API if configured
+    google_key = os.getenv("GOOGLE_MAPS_API_KEY")
+    if google_key:
+        try:
+            with httpx.Client(timeout=SEARCH_TIMEOUT) as client:
+                resp = client.get(
+                    "https://maps.googleapis.com/maps/api/distancematrix/json",
+                    params={
+                        "origins": from_location,
+                        "destinations": to_location,
+                        "key": google_key,
+                        "mode": "transit",
+                        "units": "metric"
+                    }
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                if data.get("rows") and data["rows"][0].get("elements"):
+                    element = data["rows"][0]["elements"][0]
+                    if element.get("status") == "OK":
+                        distance_text = element.get("distance", {}).get("text", "")
+                        duration_text = element.get("duration", {}).get("text", "")
+                        return f"{distance_text} • {duration_text} by transit"
+        except Exception:
+            pass  # Fall through to LLM fallback
+    
+    # Fallback: LLM estimation
+    instruction = f"Estimate distance in km and travel time from {from_location} to {to_location}. Format: 'X.X km • XX min by [mode]'"
+    return _llm_fallback(instruction)
+
+
+@tool
+def get_transit_mode(from_location: str, to_location: str, distance_km: float) -> str:
+    """Suggest best transit mode based on distance."""
+    if distance_km < 1:
+        return "walking (nearby)"
+    elif distance_km < 5:
+        return "subway/bus or walking"
+    elif distance_km < 15:
+        return "subway/train"
+    else:
+        return "train or taxi"
+
+
+@tool
+def optimize_route(locations: List[str], travel_pace: str) -> str:
+    """Optimize route order to minimize travel distance based on pace preference."""
+    pace_limits = {
+        "compact": "5km radius, walking-focused",
+        "moderate": "5-15km, mix of walking and transit",
+        "explorer": "15-30km, city-wide coverage"
+    }
+    
+    pace_desc = pace_limits.get(travel_pace, pace_limits["moderate"])
+    locations_str = ", ".join(locations)
+    
+    instruction = (
+        f"Given these locations: {locations_str}, suggest an optimal visiting order that minimizes travel distance. "
+        f"Travel pace: {travel_pace} ({pace_desc}). Provide the reordered list with brief justification."
+    )
+    return _llm_fallback(instruction)
+
+
 class TripState(TypedDict):
     messages: Annotated[List[BaseMessage], operator.add]
     trip_request: Dict[str, Any]
     research: Optional[str]
     budget: Optional[str]
     local: Optional[str]
+    logistics: Optional[str]
     final: Optional[str]
     tool_calls: Annotated[List[Dict[str, Any]], operator.add]
 
@@ -708,6 +776,75 @@ def local_agent(state: TripState) -> TripState:
     return {"messages": [SystemMessage(content=out)], "local": out, "tool_calls": calls}
 
 
+def logistics_agent(state: TripState) -> TripState:
+    req = state["trip_request"]
+    destination = req["destination"]
+    travel_pace = req.get("travel_pace", "moderate")
+    
+    # Define pace constraints
+    pace_limits = {
+        "compact": "5km radius, walking-focused",
+        "moderate": "5-15km, mix of walking and transit",
+        "explorer": "15-30km, city-wide coverage"
+    }
+    
+    prompt_t = (
+        "You are a logistics optimizer.\n"
+        "Analyze travel feasibility for {destination} with {travel_pace} pace.\n"
+        "Travel constraint: {pace_limit}\n"
+        "Use tools to calculate distances and suggest optimal routes for activities.\n"
+        "Provide distance/time guidance between common tourist locations."
+    )
+    
+    vars_ = {
+        "destination": destination,
+        "travel_pace": travel_pace,
+        "pace_limit": pace_limits.get(travel_pace, pace_limits["moderate"])
+    }
+    
+    messages = [SystemMessage(content=prompt_t.format(**vars_))]
+    tools = [calculate_distance, get_transit_mode, optimize_route]
+    agent = llm.bind_tools(tools)
+    
+    calls: List[Dict[str, Any]] = []
+    
+    # Agent metadata and prompt template instrumentation
+    with using_attributes(tags=["logistics", "distance_optimization"]):
+        if _TRACING:
+            current_span = trace.get_current_span()
+            if current_span:
+                current_span.set_attribute("metadata.agent_type", "logistics")
+                current_span.set_attribute("metadata.agent_node", "logistics_agent")
+                current_span.set_attribute("metadata.travel_pace", travel_pace)
+        
+        with using_prompt_template(template=prompt_t, variables=vars_, version="v1"):
+            res = agent.invoke(messages)
+    
+    if getattr(res, "tool_calls", None):
+        for c in res.tool_calls:
+            calls.append({"agent": "logistics", "tool": c["name"], "args": c.get("args", {})})
+        
+        tool_node = ToolNode(tools)
+        tr = tool_node.invoke({"messages": [res]})
+        
+        # Add tool results and ask for synthesis
+        messages.append(res)
+        messages.extend(tr["messages"])
+        
+        synthesis_prompt = f"Summarize distance and travel logistics for {destination} at {travel_pace} pace. Include specific distance/time estimates."
+        messages.append(SystemMessage(content=synthesis_prompt))
+        
+        # Instrument synthesis LLM call
+        synthesis_vars = {"destination": destination, "travel_pace": travel_pace}
+        with using_prompt_template(template=synthesis_prompt, variables=synthesis_vars, version="v1-synthesis"):
+            final_res = llm.invoke(messages)
+        out = final_res.content
+    else:
+        out = res.content
+
+    return {"messages": [SystemMessage(content=out)], "logistics": out, "tool_calls": calls}
+
+
 def itinerary_agent(state: TripState) -> TripState:
     req = state["trip_request"]
     destination = req["destination"]
@@ -722,6 +859,10 @@ def itinerary_agent(state: TripState) -> TripState:
         "Research: {research}",
         "Budget: {budget}",
         "Local: {local}",
+        "Logistics: {logistics}",
+        "",
+        "IMPORTANT: Include distance and travel time between activities.",
+        "Format transitions as: '↓ X.X km • XX min by [mode]' between each activity."
     ]
     if user_input:
         prompt_parts.append("User input: {user_input}")
@@ -734,6 +875,7 @@ def itinerary_agent(state: TripState) -> TripState:
         "research": (state.get("research") or "")[:400],
         "budget": (state.get("budget") or "")[:400],
         "local": (state.get("local") or "")[:400],
+        "logistics": (state.get("logistics") or "")[:400],
         "user_input": user_input,
     }
     
@@ -761,17 +903,20 @@ def build_graph():
     g.add_node("research_node", research_agent)
     g.add_node("budget_node", budget_agent)
     g.add_node("local_node", local_agent)
+    g.add_node("logistics_node", logistics_agent)
     g.add_node("itinerary_node", itinerary_agent)
 
-    # Run research, budget, and local agents in parallel
+    # Run all four agents in parallel
     g.add_edge(START, "research_node")
     g.add_edge(START, "budget_node")
     g.add_edge(START, "local_node")
+    g.add_edge(START, "logistics_node")
     
-    # All three agents feed into the itinerary agent
+    # All four agents feed into the itinerary agent
     g.add_edge("research_node", "itinerary_node")
     g.add_edge("budget_node", "itinerary_node")
     g.add_edge("local_node", "itinerary_node")
+    g.add_edge("logistics_node", "itinerary_node")
     
     g.add_edge("itinerary_node", END)
 
