@@ -1,0 +1,73 @@
+---
+alwaysApply: true
+---
+# AI Trip Planner - Cursor Rules
+
+## Project Overview
+Multi-agent AI trip planning system with distance-aware itinerary generation using LangGraph, FastAPI, and OpenAI.
+
+## Tech Stack
+- Backend: Python 3.10+, FastAPI, LangGraph, LangChain
+- Frontend: HTML, TailwindCSS, vanilla JavaScript
+- APIs: OpenAI/OpenRouter, Google Maps Distance Matrix
+- Observability: Arize (optional)
+
+## Code Style
+
+### Python
+- Follow PEP 8 conventions
+- Use type hints for function parameters and returns
+- Use `@tool` decorator for LangChain tools
+- Keep agent functions under 100 lines
+- Use descriptive variable names (e.g., `travel_pace` not `tp`)
+
+### JavaScript
+- Use modern ES6+ syntax
+- Prefer `const` over `let`
+- Use template literals for strings
+- Use async/await for API calls
+
+## Architecture Patterns
+
+### Agent Structure
+- Each agent follows the same pattern:
+  1. Extract request data
+  2. Define prompt template
+  3. Bind tools to LLM
+  4. Execute with tool calls
+  5. Synthesize results
+  6. Return state update
+
+### Tool Creation
+- Tools must have clear docstrings
+- Use `@tool` decorator
+- Include fallback logic (API → LLM fallback)
+- Return strings, not complex objects
+
+### State Management
+- Use TypedDict for TripState
+- Use Annotated with operator.add for lists
+- Keep state fields Optional except messages and trip_request
+
+## Best Practices
+- Always use graceful degradation (API failures → fallbacks)
+- Add Arize tracing to all agents and tools
+- Keep prompts in template format with variables
+- Don't commit .env files (already in .gitignore)
+- Use meaningful commit messages (feat:, fix:, chore:)
+
+## File Organization
+- Agents: All in `backend/main.py`
+- Data: `backend/data/local_guides.json`
+- Frontend: `frontend/index.html` (single file)
+- Config: `backend/.env`
+
+## Testing
+- Test with real destinations (Tokyo, Paris, etc.)
+- Verify distance calculations work with/without Google Maps API
+- Check all three travel pace options (compact/moderate/explorer)
+
+## Security
+- Never commit API keys
+- Rotate tokens after exposure
+- Use environment variables for all secrets
